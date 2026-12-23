@@ -50,10 +50,10 @@
   "publishConfig": {
     "access": "public"
   },
-  "homepage": "https://github.com/Fyko/pksuid",
+  "homepage": "https://github.com/fyko/pksuid",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Fyko/pksuid.git"
+    "url": "git+https://github.com/fyko/pksuid.git"
   },
   "exports": {
     ".": {
