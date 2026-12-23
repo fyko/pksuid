@@ -23,6 +23,7 @@ export type Infer<T> = T extends { parse(input: string): infer R } ? R : never;
 const DEFAULT_EPOCH = 1_400_000_000; // 2014-05-13T16:53:20Z
 const TIMESTAMP_LENGTH = 4;
 const PAYLOAD_LENGTH = 16;
+const STEP_LENGTH = 12;
 const ID_LENGTH = TIMESTAMP_LENGTH + PAYLOAD_LENGTH;
 const MAX_TIMESTAMP_OFFSET = 0xff_ff_ff_ff;
 
@@ -33,7 +34,11 @@ export interface Pksuid<P extends string> {
   readonly prefix: P;
   readonly epoch: number;
 
-  /** Generates a new id timestamped at the current time. */
+  /**
+   * Generates a new id timestamped at the current time. Ids from this instance
+   * sort in generation order unless the clock moves back. Other instances and
+   * processes only sort against it by second.
+   */
   generate(): PrefixedId<P>;
 
   /** Validates `input` and returns it as a branded id, or throws `PksuidError`. */
@@ -80,6 +85,17 @@ function assertValidTimestampOffset(offset: number, epoch: number): void {
   }
 }
 
+function advancePayload(payload: Uint8Array): void {
+  const step = globalThis.crypto.getRandomValues(new Uint8Array(STEP_LENGTH));
+  let carry = 1;
+
+  for (let i = 1; i <= payload.length; i++) {
+    const sum = payload[payload.length - i] + (step[STEP_LENGTH - i] ?? 0) + carry;
+    payload[payload.length - i] = sum & 0xff;
+    carry = sum >> 8;
+  }
+}
+
 /**
  * Creates a family of branded, k-sortable ids under a given `prefix`, in the
  * style of Stripe object ids (`cus_...`, `pi_...`).
@@ -93,6 +109,9 @@ export function pksuid<const P extends string>(prefix: P, options: PksuidOptions
   if (!Number.isInteger(epoch) || epoch < 0) {
     throw new PksuidError(`invalid epoch: must be a non-negative integer, got ${epoch}`, "INVALID_TIMESTAMP");
   }
+
+  const lastPayload = new Uint8Array(PAYLOAD_LENGTH);
+  let lastOffset: number | null = null;
 
   function buildId(offset: number, payload: Uint8Array): PrefixedId<P> {
     const bytes = new Uint8Array(ID_LENGTH);
@@ -108,9 +127,15 @@ export function pksuid<const P extends string>(prefix: P, options: PksuidOptions
     const offset = Math.floor(Date.now() / 1_000) - epoch;
     assertValidTimestampOffset(offset, epoch);
 
-    const payload = new Uint8Array(PAYLOAD_LENGTH);
-    globalThis.crypto.getRandomValues(payload);
-    return buildId(offset, payload);
+    if (offset === lastOffset) {
+      advancePayload(lastPayload);
+    } else {
+      globalThis.crypto.getRandomValues(lastPayload);
+      lastPayload[0] &= 0x7f;
+      lastOffset = offset;
+    }
+
+    return buildId(offset, lastPayload);
   }
 
   function parse(input: string): PrefixedId<P> {

@@ -16,7 +16,7 @@ const id = UserId.generate(); // "user_2StGMtcWzRJ8qYqCSlSTX9Ku6hp"
 
 - **Typed** — `PrefixedId<"user">` and `PrefixedId<"cus">` are different types. A bare `string` isn't assignable to either. Mixing up id types is a compile error, not a 3am page.
 - **Just a string** — every id is a real string at runtime. Serializes to JSON and your DB for free. `===`, `Map` keys, `URLSearchParams`, all work with no wrapping/unwrapping.
-- **Sortable** — ids of the same type sort chronologically as plain strings. No secondary `created_at` column needed for ordering or cursor pagination.
+- **Sortable** — ids of the same type sort chronologically as plain strings, to the second across processes. No secondary `created_at` column needed for ordering or cursor pagination.
 - **Self-describing** — the prefix tells you what an id points to just by looking at it, same as Stripe's `cus_`, `sub_`, `pi_`.
 
 ## Install
@@ -49,7 +49,7 @@ UserId.timestamp(id); // Date embedded in the id
 | Member                  | Signature                                                  | Description                                                                |
 | ----------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------- |
 | `pksuid(prefix, opts?)` | `(prefix: string, opts?: { epoch?: number }) => Pksuid<P>` | Defines an id type for a given prefix.                                     |
-| `.generate()`           | `() => PrefixedId<P>`                                      | Mints a new id with the current time and 16 random bytes.                  |
+| `.generate()`           | `() => PrefixedId<P>`                                      | Mints a new id that sorts after the last one from the same `pksuid()`.     |
 | `.parse(input)`         | `(input: string) => PrefixedId<P>`                         | Validates and returns the id, throws `PksuidError` otherwise.              |
 | `.safeParse(input)`     | `(input: string) => PrefixedId<P> \| null`                 | Same as `.parse`, returns `null` instead of throwing.                      |
 | `.is(input)`            | `(input: unknown) => input is PrefixedId<P>`               | Type guard, never throws.                                                  |
@@ -62,7 +62,11 @@ UserId.timestamp(id); // Date embedded in the id
 
 ## Sorting & range queries
 
-Ids of the same type sort lexicographically as strings, in generation order. `.min()`/`.max()` produce boundary ids for range queries and cursor pagination without a separate timestamp column:
+Ids from one `pksuid()` object sort lexicographically as strings, in generation order, as long as the system clock doesn't move back. Within a second, each id is the previous one plus a random 96-bit step, so the next id stays hard to guess.
+
+Ids of the same type from different processes sort by second. Within the same second, their order is arbitrary.
+
+`.min()`/`.max()` produce boundary ids for range queries and cursor pagination without a separate timestamp column:
 
 ```ts
 const since = new Date("2024-01-01");
@@ -71,6 +75,17 @@ const recentUsers = await db.query("SELECT * FROM users WHERE id >= $1 ORDER BY 
 
 // keyset pagination
 const nextPage = await db.query("SELECT * FROM users WHERE id > $1 ORDER BY id LIMIT 50", [lastSeenId]);
+```
+
+If more than one process writes rows, a new row can sort before a cursor from the same second, and a slow transaction can commit a row whose id is already behind the cursor. When a reader must not miss rows, such as a sync job, leave out the newest ids. Pick a delay longer than your slowest transaction plus any clock difference between machines:
+
+```ts
+const settled = UserId.min(new Date(Date.now() - 10_000));
+
+const nextBatch = await db.query("SELECT * FROM users WHERE id > $1 AND id < $2 ORDER BY id LIMIT 50", [
+  lastSeenId,
+  settled,
+]);
 ```
 
 ## Custom epoch
