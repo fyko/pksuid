@@ -155,6 +155,32 @@ void test("ids sort lexicographically by increasing timestamp", () => {
   assert.ok(earlier < later);
 });
 
+void test("ids from one factory sort in generation order within a second and into the next", t => {
+  const second = 1_800_000_000_000;
+  t.mock.timers.enable({ apis: ["Date"], now: second });
+  const user = pksuid("user");
+  const ids = Array.from({ length: 1_000 }, () => user.generate());
+
+  t.mock.timers.setTime(second + 999);
+  ids.push(user.generate());
+  assert.equal(user.timestamp(ids[1_000]).getTime(), second);
+
+  t.mock.timers.setTime(second + 1_000);
+  ids.push(user.generate());
+  assert.equal(user.timestamp(ids[1_001]).getTime(), second + 1_000);
+
+  assert.ok(ids.every((id, i) => i === 0 || ids[i - 1] < id));
+});
+
+void test("timestamp follows the clock when it moves back", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  const user = pksuid("user");
+  user.generate();
+
+  t.mock.timers.setTime(1_700_000_000_000);
+  assert.equal(user.timestamp(user.generate()).getTime(), 1_700_000_000_000);
+});
+
 void test("factory rejects invalid prefixes", () => {
   for (const bad of ["User", "1a", "a__b", "", "a_"]) {
     assert.equal(
